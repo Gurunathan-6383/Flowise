@@ -581,7 +581,16 @@ const Canvas = () => {
                     </Toolbar>
                 </AppBar>
                 <Box sx={{ pt: '70px', height: '100vh', width: '100%' }}>
-                    <div className='reactflow-parent-wrapper'>
+                    <div
+                        className='reactflow-parent-wrapper'
+                        style={{
+                            background: theme.palette.mode === 'dark' ? '#080b11' : '#f5f7fc',
+                            backgroundImage:
+                                theme.palette.mode === 'dark'
+                                    ? 'radial-gradient(at 0% 0%, rgba(99, 102, 241, 0.12) 0px, transparent 50%), radial-gradient(at 100% 0%, rgba(6, 182, 212, 0.08) 0px, transparent 50%)'
+                                    : 'radial-gradient(at 0% 0%, rgba(79, 70, 229, 0.08) 0px, transparent 50%), radial-gradient(at 100% 0%, rgba(13, 148, 136, 0.06) 0px, transparent 50%)'
+                        }}
+                    >
                         <div className='reactflow-wrapper' ref={reactFlowWrapper}>
                             <ReactFlow
                                 nodes={nodes}

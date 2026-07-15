@@ -15,11 +15,14 @@ const CardWrapper = styled(MainCard)(({ theme }) => ({
     color: theme.darkTextPrimary,
     overflow: 'auto',
     position: 'relative',
-    boxShadow: '0 2px 14px 0 rgb(32 40 45 / 8%)',
+    boxShadow: theme.palette.mode === 'dark' ? '0 8px 32px 0 rgba(0, 0, 0, 0.37)' : '0 8px 24px 0 rgba(149, 157, 165, 0.1)',
     cursor: 'pointer',
+    transition: 'all 0.3s cubic-bezier(0.25, 0.8, 0.25, 1)',
+    backdropFilter: 'blur(8px)',
     '&:hover': {
         background: theme.palette.card.hover,
-        boxShadow: '0 2px 14px 0 rgb(32 40 45 / 20%)'
+        transform: 'translateY(-5px)',
+        boxShadow: theme.palette.mode === 'dark' ? '0 12px 30px rgba(99, 102, 241, 0.25)' : '0 12px 30px rgba(79, 70, 229, 0.15)'
     },
     height: '100%',
     minHeight: '160px',
@@ -36,7 +39,15 @@ const ItemCard = ({ data, images, icons, scheduleStatus, onClick }) => {
     const customization = useSelector((state) => state.customization)
 
     return (
-        <CardWrapper content={false} onClick={onClick} sx={{ border: 1, borderColor: theme.palette.grey[900] + 25, borderRadius: 2 }}>
+        <CardWrapper
+            content={false}
+            onClick={onClick}
+            sx={{
+                border: '1px solid',
+                borderColor: theme.palette.mode === 'dark' ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.08)',
+                borderRadius: '16px'
+            }}
+        >
             <Box sx={{ height: '100%', p: 2.25 }}>
                 <Grid container justifyContent='space-between' direction='column' sx={{ height: '100%', gap: 3 }}>
                     <Box display='flex' flexDirection='column' sx={{ width: '100%' }}>

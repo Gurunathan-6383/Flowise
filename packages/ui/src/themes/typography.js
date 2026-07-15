@@ -88,6 +88,9 @@ export default function themeTypography(theme) {
         },
         mainContent: {
             backgroundColor: theme.background,
+            backgroundImage: theme?.customization?.isDarkMode
+                ? 'radial-gradient(at 0% 0%, rgba(99, 102, 241, 0.1) 0px, transparent 50%), radial-gradient(at 100% 0%, rgba(6, 182, 212, 0.06) 0px, transparent 50%)'
+                : 'radial-gradient(at 0% 0%, rgba(79, 70, 229, 0.08) 0px, transparent 50%), radial-gradient(at 100% 0%, rgba(13, 148, 136, 0.05) 0px, transparent 50%)',
             width: '100%',
             minHeight: 'calc(100vh - 75px)',
             flexGrow: 1,

@@ -81,7 +81,7 @@
     "scripts": {
         "dev": "vite",
         "start": "vite",
-        "build": "vite build",
+        "build": "rimraf build && vite build",
         "test": "jest",
         "clean": "rimraf build",
         "nuke": "pnpm clean && rimraf node_modules .turbo"

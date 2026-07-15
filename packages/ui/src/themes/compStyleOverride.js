@@ -37,8 +37,19 @@ export default function componentStyleOverrides(theme) {
         MuiButton: {
             styleOverrides: {
                 root: {
-                    fontWeight: 500,
-                    borderRadius: '4px'
+                    fontWeight: 600,
+                    borderRadius: '8px',
+                    textTransform: 'none',
+                    transition: 'all 0.25s cubic-bezier(0.4, 0, 0.2, 1)',
+                    '&:hover': {
+                        transform: 'translateY(-1px)',
+                        boxShadow: theme?.customization?.isDarkMode
+                            ? '0 4px 12px rgba(99, 102, 241, 0.25)'
+                            : '0 4px 12px rgba(79, 70, 229, 0.15)'
+                    },
+                    '&:active': {
+                        transform: 'translateY(0)'
+                    }
                 }
             }
         },
@@ -93,9 +104,15 @@ export default function componentStyleOverrides(theme) {
                     color: theme.darkTextPrimary,
                     paddingTop: '10px',
                     paddingBottom: '10px',
+                    marginRight: '8px',
+                    marginLeft: '8px',
+                    borderRadius: '8px',
+                    transition: 'all 0.2s ease-in-out',
+                    borderLeft: '4px solid transparent',
                     '&.Mui-selected': {
                         color: theme.menuSelected,
                         backgroundColor: theme.menuSelectedBack,
+                        borderLeft: '4px solid ' + theme.colors?.primaryMain,
                         '&:hover': {
                             backgroundColor: theme.menuSelectedBack
                         },
@@ -106,6 +123,7 @@ export default function componentStyleOverrides(theme) {
                     '&:hover': {
                         backgroundColor: theme.menuSelectedBack,
                         color: theme.menuSelected,
+                        borderLeft: '4px solid ' + theme.colors?.primaryMain + '80',
                         '& .MuiListItemIcon-root': {
                             color: theme.menuSelected
                         }

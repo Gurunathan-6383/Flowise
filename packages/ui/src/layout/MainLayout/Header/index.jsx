@@ -217,7 +217,7 @@ const Header = ({ handleLeftDrawerToggle }) => {
         <>
             <Box
                 sx={{
-                    width: 228,
+                    width: 280,
                     display: 'flex',
                     [theme.breakpoints.down('md')]: {
                         width: 'auto'

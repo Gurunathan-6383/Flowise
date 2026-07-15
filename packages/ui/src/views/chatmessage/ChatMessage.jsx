@@ -39,7 +39,10 @@ import {
     IconCheck,
     IconPaperclip,
     IconSparkles,
-    IconVolume
+    IconVolume,
+    IconHistory,
+    IconPlus,
+    IconMessage2
 } from '@tabler/icons-react'
 import robotPNG from '@/assets/images/robot.png'
 import userPNG from '@/assets/images/account.png'
@@ -77,6 +80,7 @@ import executionsApi from '@/api/executions'
 import ttsApi from '@/api/tts'
 
 // Hooks
+import useConfirm from '@/hooks/useConfirm'
 import useApi from '@/hooks/useApi'
 import { flowContext } from '@/store/context/ReactFlowContext'
 
@@ -185,7 +189,7 @@ CardWithDeleteOverlay.propTypes = {
     onDelete: PropTypes.func
 }
 
-const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setPreviews }) => {
+const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setPreviews, onHistoryToggle }) => {
     const theme = useTheme()
     const customization = useSelector((state) => state.customization)
 
@@ -193,6 +197,7 @@ const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setP
 
     const dispatch = useDispatch()
     const { onAgentflowNodeStatusUpdate, clearAgentflowNodeStatus } = useContext(flowContext)
+    const { confirm } = useConfirm()
 
     useNotifier()
     const enqueueSnackbar = (...args) => dispatch(enqueueSnackbarAction(...args))
@@ -219,6 +224,170 @@ const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setP
 
     const inputRef = useRef(null)
     const getChatmessageApi = useApi(chatmessageApi.getInternalChatmessageFromChatflow)
+
+    // New states for chat history
+    const [dbMessages, setDbMessages] = useState([])
+    const [isHistoryOpen, setIsHistoryOpen] = useState(true)
+    const [sessions, setSessions] = useState([])
+    const hasLoadedMessages = useRef(false)
+
+    const loadSession = useCallback(
+        (sessionChatId, allDbMsgs) => {
+            setChatId(sessionChatId)
+            setLocalStorageChatflow(chatflowid, sessionChatId)
+
+            const filtered = allDbMsgs.filter((msg) => msg.chatId === sessionChatId)
+            if (filtered.length === 0) {
+                setMessages([
+                    {
+                        message: 'Hi there! How can I help?',
+                        type: 'apiMessage'
+                    }
+                ])
+                return
+            }
+
+            const loadedMessages = filtered.map((message) => {
+                const obj = {
+                    id: message.id,
+                    message: message.content,
+                    feedback: message.feedback,
+                    type: message.role
+                }
+                if (message.sourceDocuments) obj.sourceDocuments = message.sourceDocuments
+                if (message.usedTools) obj.usedTools = message.usedTools
+                if (message.calledTools) obj.calledTools = message.calledTools
+                if (message.fileAnnotations) obj.fileAnnotations = message.fileAnnotations
+                if (message.agentReasoning) obj.agentReasoning = message.agentReasoning
+                if (message.reasonContent && typeof message.reasonContent === 'object') {
+                    obj.thinking = message.reasonContent.thinking
+                    obj.thinkingDuration = message.reasonContent.thinkingDuration
+                }
+                if (message.action) obj.action = message.action
+                if (message.artifacts) {
+                    obj.artifacts = message.artifacts
+                    obj.artifacts.forEach((artifact) => {
+                        if (artifact.type === 'png' || artifact.type === 'jpeg') {
+                            artifact.data = `${baseURL}/api/v1/get-upload-file?chatflowId=${chatflowid}&chatId=${sessionChatId}&fileName=${artifact.data.replace(
+                                'FILE-STORAGE::',
+                                ''
+                            )}`
+                        }
+                    })
+                }
+                if (message.fileUploads) {
+                    obj.fileUploads = message.fileUploads
+                    obj.fileUploads.forEach((file) => {
+                        if (file.type === 'stored-file') {
+                            file.data = `${baseURL}/api/v1/get-upload-file?chatflowId=${chatflowid}&chatId=${sessionChatId}&fileName=${file.name}`
+                        }
+                    })
+                }
+                if (message.followUpPrompts) obj.followUpPrompts = JSON.parse(message.followUpPrompts)
+                if (message.role === 'apiMessage' && message.execution && message.execution.executionData)
+                    obj.agentFlowExecutedData = JSON.parse(message.execution.executionData)
+                return obj
+            })
+            setMessages(loadedMessages)
+        },
+        [chatflowid]
+    )
+
+    const handleNewChat = () => {
+        const newId = uuidv4()
+        setChatId(newId)
+        setLocalStorageChatflow(chatflowid, newId)
+        setMessages([
+            {
+                message: 'Hi there! How can I help?',
+                type: 'apiMessage'
+            }
+        ])
+        setTimeout(() => {
+            inputRef.current?.focus()
+        }, 100)
+    }
+
+    const handleDeleteSession = async (e, sessionChatId) => {
+        e.stopPropagation()
+        const confirmPayload = {
+            title: `Delete Chat Session`,
+            description: `Are you sure you want to delete this chat session?`,
+            confirmButtonName: 'Delete',
+            cancelButtonName: 'Cancel'
+        }
+        const isConfirmed = await confirm(confirmPayload)
+        if (isConfirmed) {
+            try {
+                await chatmessageApi.deleteChatmessage(chatflowid, { chatId: sessionChatId, chatType: 'INTERNAL' })
+                const updatedDbMsgs = dbMessages.filter((msg) => msg.chatId !== sessionChatId)
+                setDbMessages(updatedDbMsgs)
+
+                if (chatId === sessionChatId) {
+                    const remainingSessions = sessions.filter((s) => s.chatId !== sessionChatId)
+                    if (remainingSessions.length > 0) {
+                        loadSession(remainingSessions[0].chatId, updatedDbMsgs)
+                    } else {
+                        handleNewChat()
+                    }
+                }
+
+                enqueueSnackbar({
+                    message: 'Successfully deleted chat session',
+                    options: {
+                        key: new Date().getTime() + Math.random(),
+                        variant: 'success',
+                        action: (key) => (
+                            <Button style={{ color: 'white' }} onClick={() => closeSnackbar(key)}>
+                                <IconX />
+                            </Button>
+                        )
+                    }
+                })
+            } catch (error) {
+                console.error('Failed to delete session', error)
+            }
+        }
+    }
+
+    // Update session list when dbMessages change
+    useEffect(() => {
+        const groups = {}
+        dbMessages.forEach((msg) => {
+            const cid = msg.chatId || 'default'
+            if (!groups[cid]) {
+                groups[cid] = []
+            }
+            groups[cid].push(msg)
+        })
+
+        const sessionList = Object.keys(groups).map((cid) => {
+            const msgs = groups[cid]
+            const firstUserMsg = msgs.find((m) => m.role === 'userMessage')
+            const title = firstUserMsg ? firstUserMsg.content : 'New Conversation'
+
+            const sortedMsgs = [...msgs].sort((a, b) => new Date(a.createdDate) - new Date(b.createdDate))
+            const latestDate = sortedMsgs.length > 0 ? new Date(sortedMsgs[sortedMsgs.length - 1].createdDate) : new Date()
+
+            return {
+                chatId: cid,
+                title: title,
+                date: latestDate
+            }
+        })
+
+        sessionList.sort((a, b) => b.date - a.date)
+        setSessions(sessionList)
+    }, [dbMessages])
+
+    // Re-fetch chat messages when loading finishes (user gets response)
+    const prevLoading = useRef(loading)
+    useEffect(() => {
+        if (prevLoading.current === true && loading === false && chatflowid) {
+            getChatmessageApi.request(chatflowid)
+        }
+        prevLoading.current = loading
+    }, [loading, chatflowid])
     const getAllExecutionsApi = useApi(executionsApi.getAllExecutions)
     const getIsChatflowStreamingApi = useApi(chatflowsApi.getIsChatflowStreaming)
     const getAllowChatFlowUploads = useApi(chatflowsApi.getAllowChatflowUploads)
@@ -1311,54 +1480,19 @@ const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setP
 
     // Get chatmessages successful
     useEffect(() => {
-        if (getChatmessageApi.data?.length) {
-            const chatId = getChatmessageApi.data[0]?.chatId
-            setChatId(chatId)
-            const loadedMessages = getChatmessageApi.data.map((message) => {
-                const obj = {
-                    id: message.id,
-                    message: message.content,
-                    feedback: message.feedback,
-                    type: message.role
-                }
-                if (message.sourceDocuments) obj.sourceDocuments = message.sourceDocuments
-                if (message.usedTools) obj.usedTools = message.usedTools
-                if (message.calledTools) obj.calledTools = message.calledTools
-                if (message.fileAnnotations) obj.fileAnnotations = message.fileAnnotations
-                if (message.agentReasoning) obj.agentReasoning = message.agentReasoning
-                if (message.reasonContent && typeof message.reasonContent === 'object') {
-                    obj.thinking = message.reasonContent.thinking
-                    obj.thinkingDuration = message.reasonContent.thinkingDuration
-                }
-                if (message.action) obj.action = message.action
-                if (message.artifacts) {
-                    obj.artifacts = message.artifacts
-                    obj.artifacts.forEach((artifact) => {
-                        if (artifact.type === 'png' || artifact.type === 'jpeg') {
-                            artifact.data = `${baseURL}/api/v1/get-upload-file?chatflowId=${chatflowid}&chatId=${chatId}&fileName=${artifact.data.replace(
-                                'FILE-STORAGE::',
-                                ''
-                            )}`
-                        }
-                    })
-                }
-                if (message.fileUploads) {
-                    obj.fileUploads = message.fileUploads
-                    obj.fileUploads.forEach((file) => {
-                        if (file.type === 'stored-file') {
-                            file.data = `${baseURL}/api/v1/get-upload-file?chatflowId=${chatflowid}&chatId=${chatId}&fileName=${file.name}`
-                        }
-                    })
-                }
-                if (message.followUpPrompts) obj.followUpPrompts = JSON.parse(message.followUpPrompts)
-                if (message.role === 'apiMessage' && message.execution && message.execution.executionData)
-                    obj.agentFlowExecutedData = JSON.parse(message.execution.executionData)
-                return obj
-            })
-            setMessages((prevMessages) => [...prevMessages, ...loadedMessages])
-            setLocalStorageChatflow(chatflowid, chatId)
-        }
+        if (getChatmessageApi.data) {
+            setDbMessages(getChatmessageApi.data)
 
+            if (!hasLoadedMessages.current) {
+                hasLoadedMessages.current = true
+                const savedChatId = getLocalStorageChatflow(chatflowid)?.chatId
+                const sortedData = [...getChatmessageApi.data].sort((a, b) => new Date(a.createdDate) - new Date(b.createdDate))
+                const latestChatId = sortedData.length > 0 ? sortedData[sortedData.length - 1]?.chatId : null
+
+                const activeId = savedChatId || latestChatId || uuidv4()
+                loadSession(activeId, getChatmessageApi.data)
+            }
+        }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [getChatmessageApi.data])
 
@@ -1537,6 +1671,8 @@ const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setP
 
     useEffect(() => {
         if (open && chatflowid) {
+            hasLoadedMessages.current = false
+
             // API request
             getChatmessageApi.request(chatflowid)
             getIsChatflowStreamingApi.request(chatflowid)
@@ -2435,705 +2571,816 @@ const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setP
     }
 
     return (
-        <div onDragEnter={handleDrag}>
-            {isDragActive && (
-                <div
-                    className='image-dropzone'
-                    onDragEnter={handleDrag}
-                    onDragLeave={handleDrag}
-                    onDragEnd={handleDrag}
-                    onDrop={handleDrop}
-                />
-            )}
-            {isDragActive &&
-                (getAllowChatFlowUploads.data?.isImageUploadAllowed || getAllowChatFlowUploads.data?.isRAGFileUploadAllowed) && (
-                    <Box className='drop-overlay'>
-                        <Typography variant='h2'>Drop here to upload</Typography>
-                        {[
-                            ...getAllowChatFlowUploads.data.imgUploadSizeAndTypes,
-                            ...getAllowChatFlowUploads.data.fileUploadSizeAndTypes
-                        ].map((allowed) => {
-                            return (
-                                <>
-                                    <Typography variant='subtitle1'>{allowed.fileTypes?.join(', ')}</Typography>
-                                    {allowed.maxUploadSize && (
-                                        <Typography variant='subtitle1'>Max Allowed Size: {allowed.maxUploadSize} MB</Typography>
-                                    )}
-                                </>
-                            )
-                        })}
-                    </Box>
-                )}
-            <div ref={ps} className={`${isDialog ? 'cloud-dialog' : 'cloud'}`}>
-                <div id='messagelist' className={'messagelist'}>
-                    {messages &&
-                        messages.map((message, index) => {
-                            return (
-                                // The latest message sent by the user will be animated while waiting for a response
-                                <Box
-                                    sx={{
-                                        background:
-                                            message.type === 'apiMessage' || message.type === 'leadCaptureMessage'
-                                                ? theme.palette.asyncSelect.main
-                                                : ''
-                                    }}
-                                    key={index}
-                                    style={{ display: 'flex' }}
-                                    className={
-                                        message.type === 'userMessage' && loading && index === messages.length - 1
-                                            ? customization.isDarkMode
-                                                ? 'usermessagewaiting-dark'
-                                                : 'usermessagewaiting-light'
-                                            : message.type === 'usermessagewaiting'
-                                            ? 'apimessage'
-                                            : 'usermessage'
-                                    }
-                                >
-                                    {/* Display the correct icon depending on the message type */}
-                                    {message.type === 'apiMessage' || message.type === 'leadCaptureMessage' ? (
-                                        <img src={robotPNG} alt='AI' width='30' height='30' className='boticon' />
-                                    ) : (
-                                        <img src={userPNG} alt='Me' width='30' height='30' className='usericon' />
-                                    )}
-                                    <div
-                                        style={{
+        <div
+            style={{ display: 'flex', flexDirection: 'column', height: '100%', width: '100%', overflow: 'hidden' }}
+            onDragEnter={handleDrag}
+        >
+            {/* Header */}
+            <Box
+                sx={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    px: 2,
+                    py: 1.5,
+                    borderBottom: '1px solid',
+                    borderColor: theme.palette.divider,
+                    bgcolor: theme.palette.mode === 'dark' ? '#0e131f' : '#ffffff'
+                }}
+            >
+                <Typography variant='h5' sx={{ fontWeight: 700, color: theme.palette.mode === 'dark' ? '#ffffff' : '#1e1b4b' }}>
+                    Sri Softwarez Chat
+                </Typography>
+                <IconButton
+                    onClick={() => {
+                        const nextState = !isHistoryOpen
+                        setIsHistoryOpen(nextState)
+                        if (onHistoryToggle) onHistoryToggle(nextState)
+                    }}
+                    size='small'
+                    title='Chat History'
+                    sx={{ color: isHistoryOpen ? 'primary.main' : 'text.secondary' }}
+                >
+                    <IconHistory size={20} />
+                </IconButton>
+            </Box>
+
+            {/* Body */}
+            <div
+                style={{
+                    display: 'flex',
+                    flexDirection: 'row',
+                    flexGrow: 1,
+                    height: isDialog ? 'calc(100vh - 120px - 54px)' : 'calc(100vh - 180px - 54px)',
+                    width: '100%',
+                    overflow: 'hidden'
+                }}
+            >
+                {isHistoryOpen && (
+                    <Box
+                        sx={{
+                            width: '250px',
+                            flexShrink: 0,
+                            borderRight: '1px solid',
+                            borderColor: theme.palette.divider,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            height: '100%',
+                            bgcolor: theme.palette.mode === 'dark' ? '#080b11' : '#f8fafc'
+                        }}
+                    >
+                        <Box sx={{ p: 1.5 }}>
+                            <Button
+                                variant='outlined'
+                                fullWidth
+                                startIcon={<IconPlus size={18} />}
+                                onClick={handleNewChat}
+                                sx={{
+                                    borderRadius: '8px',
+                                    textTransform: 'none',
+                                    fontWeight: 600,
+                                    borderColor: theme.palette.divider,
+                                    color: theme.palette.text.primary
+                                }}
+                            >
+                                New Chat
+                            </Button>
+                        </Box>
+                        <Box sx={{ flexGrow: 1, overflowY: 'auto', px: 1, pb: 2 }}>
+                            {sessions.length === 0 ? (
+                                <Typography variant='body2' sx={{ p: 2, textAlign: 'center', color: 'text.secondary' }}>
+                                    No recent chats
+                                </Typography>
+                            ) : (
+                                sessions.map((session) => (
+                                    <Box
+                                        key={session.chatId}
+                                        onClick={() => loadSession(session.chatId)}
+                                        sx={{
                                             display: 'flex',
-                                            flexDirection: 'column',
-                                            width: '100%'
+                                            alignItems: 'center',
+                                            justifyContent: 'space-between',
+                                            p: 1.25,
+                                            mb: 0.75,
+                                            borderRadius: '8px',
+                                            cursor: 'pointer',
+                                            transition: 'all 0.2s',
+                                            bgcolor:
+                                                chatId === session.chatId
+                                                    ? theme.palette.mode === 'dark'
+                                                        ? 'rgba(99, 102, 241, 0.15)'
+                                                        : 'rgba(79, 70, 229, 0.08)'
+                                                    : 'transparent',
+                                            '&:hover': {
+                                                bgcolor:
+                                                    chatId === session.chatId
+                                                        ? theme.palette.mode === 'dark'
+                                                            ? 'rgba(99, 102, 241, 0.2)'
+                                                            : 'rgba(79, 70, 229, 0.12)'
+                                                        : theme.palette.mode === 'dark'
+                                                        ? 'rgba(255, 255, 255, 0.03)'
+                                                        : 'rgba(0, 0, 0, 0.03)'
+                                            }
                                         }}
                                     >
-                                        {message.fileUploads && message.fileUploads.length > 0 && (
-                                            <div
+                                        <Box sx={{ display: 'flex', alignItems: 'center', minWidth: 0, gap: 1 }}>
+                                            <IconMessage2
+                                                size={18}
                                                 style={{
-                                                    display: 'flex',
-                                                    flexWrap: 'wrap',
-                                                    flexDirection: 'column',
-                                                    width: '100%',
-                                                    gap: '8px'
+                                                    color:
+                                                        chatId === session.chatId
+                                                            ? theme.palette.primary.main
+                                                            : theme.palette.text.secondary
                                                 }}
-                                            >
-                                                {message.fileUploads.map((item, index) => {
-                                                    return <>{renderFileUploads(item, index)}</>
-                                                })}
-                                            </div>
-                                        )}
-                                        {message.thinking && (
-                                            <ThinkingCard
-                                                thinking={message.thinking}
-                                                thinkingDuration={message.thinkingDuration}
-                                                isThinking={message.isThinking}
-                                                customization={customization}
                                             />
-                                        )}
-                                        {message.agentReasoning && message.agentReasoning.length > 0 && (
-                                            <div style={{ display: 'block', flexDirection: 'row', width: '100%' }}>
-                                                {message.agentReasoning.map((agent, index) => (
-                                                    <AgentReasoningCard
-                                                        key={index}
-                                                        agent={agent}
-                                                        index={index}
-                                                        customization={customization}
-                                                        chatflowid={chatflowid}
-                                                        isDialog={isDialog}
-                                                        onSourceDialogClick={onSourceDialogClick}
-                                                        renderArtifacts={renderArtifacts}
-                                                        agentReasoningArtifacts={agentReasoningArtifacts}
-                                                        getAgentIcon={getAgentIcon}
-                                                        removeDuplicateURL={removeDuplicateURL}
-                                                        isValidURL={isValidURL}
-                                                        onURLClick={onURLClick}
-                                                        getLabel={getLabel}
-                                                    />
-                                                ))}
-                                            </div>
-                                        )}
-                                        {message.agentFlowExecutedData &&
-                                            Array.isArray(message.agentFlowExecutedData) &&
-                                            message.agentFlowExecutedData.length > 0 && (
-                                                <AgentExecutedDataCard
-                                                    status={message.agentFlowEventStatus}
-                                                    execution={message.agentFlowExecutedData}
-                                                    agentflowId={chatflowid}
-                                                    sessionId={chatId}
-                                                />
-                                            )}
-                                        {message.calledTools && (
-                                            <div
-                                                style={{
-                                                    display: 'block',
-                                                    flexDirection: 'row',
-                                                    width: '100%'
-                                                }}
-                                            >
-                                                {message.calledTools.map((tool, index) => {
-                                                    return tool ? (
-                                                        <Chip
-                                                            size='small'
-                                                            key={`called-${index}`}
-                                                            label={tool.tool}
-                                                            component='a'
-                                                            sx={{
-                                                                mr: 1,
-                                                                mt: 1,
-                                                                borderColor: 'primary.main',
-                                                                color: 'primary.main',
-                                                                backgroundColor: 'rgba(25, 118, 210, 0.1)',
-                                                                opacity: 0.9,
-                                                                '&:hover': {
-                                                                    backgroundColor: 'rgba(25, 118, 210, 0.2)',
-                                                                    opacity: 1
-                                                                }
-                                                            }}
-                                                            variant='outlined'
-                                                            clickable
-                                                            icon={<CircularProgress size={15} color='primary' />}
-                                                            onClick={() => onSourceDialogClick(tool, 'Called Tools')}
-                                                        />
-                                                    ) : null
-                                                })}
-                                            </div>
-                                        )}
-                                        {message.usedTools && (
-                                            <div
-                                                style={{
-                                                    display: 'block',
-                                                    flexDirection: 'row',
-                                                    width: '100%'
-                                                }}
-                                            >
-                                                {message.usedTools.map((tool, index) => {
-                                                    return tool ? (
-                                                        <Chip
-                                                            size='small'
-                                                            key={`used-${index}`}
-                                                            label={tool.tool}
-                                                            component='a'
-                                                            sx={{
-                                                                mr: 1,
-                                                                mt: 1,
-                                                                borderColor: tool.error ? 'error.main' : undefined,
-                                                                color: tool.error ? 'error.main' : undefined
-                                                            }}
-                                                            variant='outlined'
-                                                            clickable
-                                                            icon={
-                                                                <IconTool
-                                                                    size={15}
-                                                                    color={tool.error ? theme.palette.error.main : undefined}
-                                                                />
-                                                            }
-                                                            onClick={() => onSourceDialogClick(tool, 'Used Tools')}
-                                                        />
-                                                    ) : null
-                                                })}
-                                            </div>
-                                        )}
-                                        {message.artifacts && (
-                                            <div
-                                                style={{
-                                                    display: 'flex',
-                                                    flexWrap: 'wrap',
-                                                    flexDirection: 'column',
-                                                    width: '100%'
-                                                }}
-                                            >
-                                                {message.artifacts.map((item, index) => {
-                                                    return item !== null ? <>{renderArtifacts(item, index)}</> : null
-                                                })}
-                                            </div>
-                                        )}
-                                        <div className='markdownanswer'>
-                                            {message.type === 'leadCaptureMessage' &&
-                                            !getLocalStorageChatflow(chatflowid)?.lead &&
-                                            leadsConfig.status ? (
-                                                <Box
+                                            <Box sx={{ minWidth: 0 }}>
+                                                <Typography
+                                                    variant='body2'
                                                     sx={{
-                                                        display: 'flex',
-                                                        flexDirection: 'column',
-                                                        gap: 2,
-                                                        marginTop: 2
+                                                        fontWeight: chatId === session.chatId ? 600 : 500,
+                                                        color: chatId === session.chatId ? theme.palette.primary.main : 'text.primary',
+                                                        overflow: 'hidden',
+                                                        textOverflow: 'ellipsis',
+                                                        whiteSpace: 'nowrap'
                                                     }}
                                                 >
-                                                    <Typography sx={{ lineHeight: '1.5rem', whiteSpace: 'pre-line' }}>
-                                                        {leadsConfig.title || 'Let us know where we can reach you:'}
-                                                    </Typography>
-                                                    <form
+                                                    {session.title}
+                                                </Typography>
+                                                <Typography variant='caption' sx={{ color: 'text.secondary', fontSize: '0.7rem' }}>
+                                                    {session.date.toLocaleDateString(undefined, {
+                                                        month: 'short',
+                                                        day: 'numeric',
+                                                        hour: '2-digit',
+                                                        minute: '2-digit'
+                                                    })}
+                                                </Typography>
+                                            </Box>
+                                        </Box>
+                                        <IconButton
+                                            size='small'
+                                            onClick={(e) => handleDeleteSession(e, session.chatId)}
+                                            sx={{
+                                                p: 0.25,
+                                                color: 'text.secondary',
+                                                opacity: 0.6,
+                                                '&:hover': { opacity: 1, color: theme.palette.error.main }
+                                            }}
+                                        >
+                                            <IconTrash size={15} />
+                                        </IconButton>
+                                    </Box>
+                                ))
+                            )}
+                        </Box>
+                    </Box>
+                )}
+
+                <div
+                    style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        flexGrow: 1,
+                        height: '100%',
+                        width: isHistoryOpen ? '400px' : '100%',
+                        overflow: 'hidden',
+                        position: 'relative'
+                    }}
+                    onDragEnter={handleDrag}
+                >
+                    {isDragActive && (
+                        <div
+                            className='image-dropzone'
+                            onDragEnter={handleDrag}
+                            onDragLeave={handleDrag}
+                            onDragEnd={handleDrag}
+                            onDrop={handleDrop}
+                        />
+                    )}
+                    {isDragActive &&
+                        (getAllowChatFlowUploads.data?.isImageUploadAllowed || getAllowChatFlowUploads.data?.isRAGFileUploadAllowed) && (
+                            <Box className='drop-overlay'>
+                                <Typography variant='h2'>Drop here to upload</Typography>
+                                {[
+                                    ...getAllowChatFlowUploads.data.imgUploadSizeAndTypes,
+                                    ...getAllowChatFlowUploads.data.fileUploadSizeAndTypes
+                                ].map((allowed) => {
+                                    return (
+                                        <>
+                                            <Typography variant='subtitle1'>{allowed.fileTypes?.join(', ')}</Typography>
+                                            {allowed.maxUploadSize && (
+                                                <Typography variant='subtitle1'>Max Allowed Size: {allowed.maxUploadSize} MB</Typography>
+                                            )}
+                                        </>
+                                    )
+                                })}
+                            </Box>
+                        )}
+                    <div ref={ps} className={`${isDialog ? 'cloud-dialog' : 'cloud'}`}>
+                        <div id='messagelist' className={'messagelist'}>
+                            {messages &&
+                                messages.map((message, index) => {
+                                    return (
+                                        // The latest message sent by the user will be animated while waiting for a response
+                                        <Box
+                                            sx={{
+                                                background:
+                                                    message.type === 'apiMessage' || message.type === 'leadCaptureMessage'
+                                                        ? theme.palette.asyncSelect.main
+                                                        : ''
+                                            }}
+                                            key={index}
+                                            style={{ display: 'flex' }}
+                                            className={
+                                                message.type === 'userMessage' && loading && index === messages.length - 1
+                                                    ? customization.isDarkMode
+                                                        ? 'usermessagewaiting-dark'
+                                                        : 'usermessagewaiting-light'
+                                                    : message.type === 'usermessagewaiting'
+                                                    ? 'apimessage'
+                                                    : 'usermessage'
+                                            }
+                                        >
+                                            {/* Display the correct icon depending on the message type */}
+                                            {message.type === 'apiMessage' || message.type === 'leadCaptureMessage' ? (
+                                                <img src={robotPNG} alt='AI' width='30' height='30' className='boticon' />
+                                            ) : (
+                                                <img src={userPNG} alt='Me' width='30' height='30' className='usericon' />
+                                            )}
+                                            <div
+                                                style={{
+                                                    display: 'flex',
+                                                    flexDirection: 'column',
+                                                    width: '100%'
+                                                }}
+                                            >
+                                                {message.fileUploads && message.fileUploads.length > 0 && (
+                                                    <div
                                                         style={{
                                                             display: 'flex',
+                                                            flexWrap: 'wrap',
                                                             flexDirection: 'column',
-                                                            gap: '8px',
-                                                            width: isDialog ? '50%' : '100%'
+                                                            width: '100%',
+                                                            gap: '8px'
                                                         }}
-                                                        onSubmit={handleLeadCaptureSubmit}
                                                     >
-                                                        {leadsConfig.name && (
-                                                            <OutlinedInput
-                                                                id='leadName'
-                                                                type='text'
-                                                                fullWidth
-                                                                placeholder='Name'
-                                                                name='leadName'
-                                                                value={leadName}
-                                                                // eslint-disable-next-line
-                                                                autoFocus={true}
-                                                                onChange={(e) => setLeadName(e.target.value)}
+                                                        {message.fileUploads.map((item, index) => {
+                                                            return <>{renderFileUploads(item, index)}</>
+                                                        })}
+                                                    </div>
+                                                )}
+                                                {message.thinking && (
+                                                    <ThinkingCard
+                                                        thinking={message.thinking}
+                                                        thinkingDuration={message.thinkingDuration}
+                                                        isThinking={message.isThinking}
+                                                        customization={customization}
+                                                    />
+                                                )}
+                                                {message.agentReasoning && message.agentReasoning.length > 0 && (
+                                                    <div style={{ display: 'block', flexDirection: 'row', width: '100%' }}>
+                                                        {message.agentReasoning.map((agent, index) => (
+                                                            <AgentReasoningCard
+                                                                key={index}
+                                                                agent={agent}
+                                                                index={index}
+                                                                customization={customization}
+                                                                chatflowid={chatflowid}
+                                                                isDialog={isDialog}
+                                                                onSourceDialogClick={onSourceDialogClick}
+                                                                renderArtifacts={renderArtifacts}
+                                                                agentReasoningArtifacts={agentReasoningArtifacts}
+                                                                getAgentIcon={getAgentIcon}
+                                                                removeDuplicateURL={removeDuplicateURL}
+                                                                isValidURL={isValidURL}
+                                                                onURLClick={onURLClick}
+                                                                getLabel={getLabel}
                                                             />
-                                                        )}
-                                                        {leadsConfig.email && (
-                                                            <OutlinedInput
-                                                                id='leadEmail'
-                                                                type='email'
-                                                                fullWidth
-                                                                placeholder='Email Address'
-                                                                name='leadEmail'
-                                                                value={leadEmail}
-                                                                onChange={(e) => setLeadEmail(e.target.value)}
-                                                            />
-                                                        )}
-                                                        {leadsConfig.phone && (
-                                                            <OutlinedInput
-                                                                id='leadPhone'
-                                                                type='number'
-                                                                fullWidth
-                                                                placeholder='Phone Number'
-                                                                name='leadPhone'
-                                                                value={leadPhone}
-                                                                onChange={(e) => setLeadPhone(e.target.value)}
-                                                            />
-                                                        )}
+                                                        ))}
+                                                    </div>
+                                                )}
+                                                {message.agentFlowExecutedData &&
+                                                    Array.isArray(message.agentFlowExecutedData) &&
+                                                    message.agentFlowExecutedData.length > 0 && (
+                                                        <AgentExecutedDataCard
+                                                            status={message.agentFlowEventStatus}
+                                                            execution={message.agentFlowExecutedData}
+                                                            agentflowId={chatflowid}
+                                                            sessionId={chatId}
+                                                        />
+                                                    )}
+                                                {message.calledTools && (
+                                                    <div
+                                                        style={{
+                                                            display: 'block',
+                                                            flexDirection: 'row',
+                                                            width: '100%'
+                                                        }}
+                                                    >
+                                                        {message.calledTools.map((tool, index) => {
+                                                            return tool ? (
+                                                                <Chip
+                                                                    size='small'
+                                                                    key={`called-${index}`}
+                                                                    label={tool.tool}
+                                                                    component='a'
+                                                                    sx={{
+                                                                        mr: 1,
+                                                                        mt: 1,
+                                                                        borderColor: 'primary.main',
+                                                                        color: 'primary.main',
+                                                                        backgroundColor: 'rgba(25, 118, 210, 0.1)',
+                                                                        opacity: 0.9,
+                                                                        '&:hover': {
+                                                                            backgroundColor: 'rgba(25, 118, 210, 0.2)',
+                                                                            opacity: 1
+                                                                        }
+                                                                    }}
+                                                                    variant='outlined'
+                                                                    clickable
+                                                                    icon={<CircularProgress size={15} color='primary' />}
+                                                                    onClick={() => onSourceDialogClick(tool, 'Called Tools')}
+                                                                />
+                                                            ) : null
+                                                        })}
+                                                    </div>
+                                                )}
+                                                {message.usedTools && (
+                                                    <div
+                                                        style={{
+                                                            display: 'block',
+                                                            flexDirection: 'row',
+                                                            width: '100%'
+                                                        }}
+                                                    >
+                                                        {message.usedTools.map((tool, index) => {
+                                                            return tool ? (
+                                                                <Chip
+                                                                    size='small'
+                                                                    key={`used-${index}`}
+                                                                    label={tool.tool}
+                                                                    component='a'
+                                                                    sx={{
+                                                                        mr: 1,
+                                                                        mt: 1,
+                                                                        borderColor: tool.error ? 'error.main' : undefined,
+                                                                        color: tool.error ? 'error.main' : undefined
+                                                                    }}
+                                                                    variant='outlined'
+                                                                    clickable
+                                                                    icon={
+                                                                        <IconTool
+                                                                            size={15}
+                                                                            color={tool.error ? theme.palette.error.main : undefined}
+                                                                        />
+                                                                    }
+                                                                    onClick={() => onSourceDialogClick(tool, 'Used Tools')}
+                                                                />
+                                                            ) : null
+                                                        })}
+                                                    </div>
+                                                )}
+                                                {message.artifacts && (
+                                                    <div
+                                                        style={{
+                                                            display: 'flex',
+                                                            flexWrap: 'wrap',
+                                                            flexDirection: 'column',
+                                                            width: '100%'
+                                                        }}
+                                                    >
+                                                        {message.artifacts.map((item, index) => {
+                                                            return item !== null ? <>{renderArtifacts(item, index)}</> : null
+                                                        })}
+                                                    </div>
+                                                )}
+                                                <div className='markdownanswer'>
+                                                    {message.type === 'leadCaptureMessage' &&
+                                                    !getLocalStorageChatflow(chatflowid)?.lead &&
+                                                    leadsConfig.status ? (
                                                         <Box
                                                             sx={{
                                                                 display: 'flex',
-                                                                alignItems: 'center'
+                                                                flexDirection: 'column',
+                                                                gap: 2,
+                                                                marginTop: 2
                                                             }}
                                                         >
-                                                            <Button
-                                                                variant='outlined'
-                                                                fullWidth
-                                                                type='submit'
-                                                                sx={{ borderRadius: '20px' }}
+                                                            <Typography sx={{ lineHeight: '1.5rem', whiteSpace: 'pre-line' }}>
+                                                                {leadsConfig.title || 'Let us know where we can reach you:'}
+                                                            </Typography>
+                                                            <form
+                                                                style={{
+                                                                    display: 'flex',
+                                                                    flexDirection: 'column',
+                                                                    gap: '8px',
+                                                                    width: isDialog ? '50%' : '100%'
+                                                                }}
+                                                                onSubmit={handleLeadCaptureSubmit}
                                                             >
-                                                                {isLeadSaving ? 'Saving...' : 'Save'}
-                                                            </Button>
+                                                                {leadsConfig.name && (
+                                                                    <OutlinedInput
+                                                                        id='leadName'
+                                                                        type='text'
+                                                                        fullWidth
+                                                                        placeholder='Name'
+                                                                        name='leadName'
+                                                                        value={leadName}
+                                                                        // eslint-disable-next-line
+                                                                        autoFocus={true}
+                                                                        onChange={(e) => setLeadName(e.target.value)}
+                                                                    />
+                                                                )}
+                                                                {leadsConfig.email && (
+                                                                    <OutlinedInput
+                                                                        id='leadEmail'
+                                                                        type='email'
+                                                                        fullWidth
+                                                                        placeholder='Email Address'
+                                                                        name='leadEmail'
+                                                                        value={leadEmail}
+                                                                        onChange={(e) => setLeadEmail(e.target.value)}
+                                                                    />
+                                                                )}
+                                                                {leadsConfig.phone && (
+                                                                    <OutlinedInput
+                                                                        id='leadPhone'
+                                                                        type='number'
+                                                                        fullWidth
+                                                                        placeholder='Phone Number'
+                                                                        name='leadPhone'
+                                                                        value={leadPhone}
+                                                                        onChange={(e) => setLeadPhone(e.target.value)}
+                                                                    />
+                                                                )}
+                                                                <Box
+                                                                    sx={{
+                                                                        display: 'flex',
+                                                                        alignItems: 'center'
+                                                                    }}
+                                                                >
+                                                                    <Button
+                                                                        variant='outlined'
+                                                                        fullWidth
+                                                                        type='submit'
+                                                                        sx={{ borderRadius: '20px' }}
+                                                                    >
+                                                                        {isLeadSaving ? 'Saving...' : 'Save'}
+                                                                    </Button>
+                                                                </Box>
+                                                            </form>
                                                         </Box>
-                                                    </form>
-                                                </Box>
-                                            ) : (
-                                                <>
-                                                    <MemoizedReactMarkdown chatflowid={chatflowid} isFullWidth={isDialog}>
-                                                        {message.message}
-                                                    </MemoizedReactMarkdown>
-                                                </>
-                                            )}
-                                        </div>
-                                        {message.fileAnnotations && (
-                                            <div
-                                                style={{
-                                                    display: 'block',
-                                                    flexDirection: 'row',
-                                                    width: '100%',
-                                                    marginBottom: '8px'
-                                                }}
-                                            >
-                                                {message.fileAnnotations.map((fileAnnotation, index) => {
-                                                    return (
-                                                        <Button
-                                                            sx={{
-                                                                fontSize: '0.85rem',
-                                                                textTransform: 'none',
-                                                                mb: 1
-                                                            }}
-                                                            key={index}
-                                                            variant='outlined'
-                                                            onClick={() => downloadFile(fileAnnotation)}
-                                                            endIcon={<IconDownload color={theme.palette.primary.main} />}
-                                                        >
-                                                            {fileAnnotation.fileName}
-                                                        </Button>
-                                                    )
-                                                })}
-                                            </div>
-                                        )}
-                                        {message.sourceDocuments && (
-                                            <div
-                                                style={{
-                                                    display: 'block',
-                                                    flexDirection: 'row',
-                                                    width: '100%',
-                                                    marginBottom: '8px'
-                                                }}
-                                            >
-                                                {removeDuplicateURL(message).map((source, index) => {
-                                                    const URL =
-                                                        source.metadata && source.metadata.source
-                                                            ? isValidURL(source.metadata.source)
-                                                            : undefined
-                                                    return (
-                                                        <Chip
-                                                            size='small'
-                                                            key={index}
-                                                            label={getLabel(URL, source) || ''}
-                                                            component='a'
-                                                            sx={{ mr: 1, mb: 1 }}
-                                                            variant='outlined'
-                                                            clickable
-                                                            onClick={() =>
-                                                                URL ? onURLClick(source.metadata.source) : onSourceDialogClick(source)
-                                                            }
-                                                        />
-                                                    )
-                                                })}
-                                            </div>
-                                        )}
-                                        {message.action && (
-                                            <div
-                                                style={{
-                                                    display: 'flex',
-                                                    flexWrap: 'wrap',
-                                                    flexDirection: 'row',
-                                                    width: '100%',
-                                                    gap: '8px',
-                                                    marginBottom: '8px'
-                                                }}
-                                            >
-                                                {(message.action.elements || []).map((elem, index) => {
-                                                    return (
+                                                    ) : (
                                                         <>
-                                                            {(elem.type === 'approve-button' && elem.label === 'Yes') ||
-                                                            elem.type === 'agentflowv2-approve-button' ? (
-                                                                <Button
-                                                                    sx={{
-                                                                        width: 'max-content',
-                                                                        borderRadius: '20px',
-                                                                        background: customization.isDarkMode ? 'transparent' : 'white'
-                                                                    }}
-                                                                    variant='outlined'
-                                                                    color='success'
-                                                                    key={index}
-                                                                    startIcon={<IconCheck />}
-                                                                    onClick={() => handleActionClick(elem, message.action)}
-                                                                >
-                                                                    {elem.label}
-                                                                </Button>
-                                                            ) : (elem.type === 'reject-button' && elem.label === 'No') ||
-                                                              elem.type === 'agentflowv2-reject-button' ? (
-                                                                <Button
-                                                                    sx={{
-                                                                        width: 'max-content',
-                                                                        borderRadius: '20px',
-                                                                        background: customization.isDarkMode ? 'transparent' : 'white'
-                                                                    }}
-                                                                    variant='outlined'
-                                                                    color='error'
-                                                                    key={index}
-                                                                    startIcon={<IconX />}
-                                                                    onClick={() => handleActionClick(elem, message.action)}
-                                                                >
-                                                                    {elem.label}
-                                                                </Button>
-                                                            ) : (
-                                                                <Button
-                                                                    sx={{ width: 'max-content', borderRadius: '20px', background: 'white' }}
-                                                                    variant='outlined'
-                                                                    key={index}
-                                                                    onClick={() => handleActionClick(elem, message.action)}
-                                                                >
-                                                                    {elem.label}
-                                                                </Button>
-                                                            )}
+                                                            <MemoizedReactMarkdown chatflowid={chatflowid} isFullWidth={isDialog}>
+                                                                {message.message}
+                                                            </MemoizedReactMarkdown>
                                                         </>
-                                                    )
-                                                })}
-                                            </div>
-                                        )}
-                                        {message.type === 'apiMessage' && message.id ? (
-                                            <>
-                                                <Box
-                                                    sx={{
-                                                        display: 'flex',
-                                                        alignItems: 'center',
-                                                        justifyContent: 'start',
-                                                        gap: 1
-                                                    }}
-                                                >
-                                                    {isTTSEnabled && (
-                                                        <IconButton
-                                                            size='small'
-                                                            onClick={() =>
-                                                                isTTSPlaying[message.id]
-                                                                    ? handleTTSStop(message.id)
-                                                                    : handleTTSClick(message.id, message.message)
-                                                            }
-                                                            disabled={isTTSLoading[message.id]}
-                                                            sx={{
-                                                                backgroundColor: ttsAudio[message.id] ? 'primary.main' : 'transparent',
-                                                                color: ttsAudio[message.id] ? 'white' : 'inherit',
-                                                                '&:hover': {
-                                                                    backgroundColor: ttsAudio[message.id] ? 'primary.dark' : 'action.hover'
-                                                                }
-                                                            }}
-                                                        >
-                                                            {isTTSLoading[message.id] ? (
-                                                                <CircularProgress size={16} />
-                                                            ) : isTTSPlaying[message.id] ? (
-                                                                <IconCircleDot style={{ width: '20px', height: '20px' }} color={'red'} />
-                                                            ) : (
-                                                                <IconVolume
-                                                                    style={{ width: '20px', height: '20px' }}
-                                                                    color={customization.isDarkMode ? 'white' : '#1e88e5'}
-                                                                />
-                                                            )}
-                                                        </IconButton>
                                                     )}
-                                                    {chatFeedbackStatus && (
-                                                        <>
-                                                            <CopyToClipboardButton
-                                                                onClick={() => copyMessageToClipboard(message.message)}
-                                                            />
-                                                            {!message.feedback ||
-                                                            message.feedback.rating === '' ||
-                                                            message.feedback.rating === 'THUMBS_UP' ? (
-                                                                <ThumbsUpButton
-                                                                    isDisabled={message.feedback && message.feedback.rating === 'THUMBS_UP'}
-                                                                    rating={message.feedback ? message.feedback.rating : ''}
-                                                                    onClick={() => onThumbsUpClick(message.id)}
-                                                                />
-                                                            ) : null}
-                                                            {!message.feedback ||
-                                                            message.feedback.rating === '' ||
-                                                            message.feedback.rating === 'THUMBS_DOWN' ? (
-                                                                <ThumbsDownButton
-                                                                    isDisabled={
-                                                                        message.feedback && message.feedback.rating === 'THUMBS_DOWN'
+                                                </div>
+                                                {message.fileAnnotations && (
+                                                    <div
+                                                        style={{
+                                                            display: 'block',
+                                                            flexDirection: 'row',
+                                                            width: '100%',
+                                                            marginBottom: '8px'
+                                                        }}
+                                                    >
+                                                        {message.fileAnnotations.map((fileAnnotation, index) => {
+                                                            return (
+                                                                <Button
+                                                                    sx={{
+                                                                        fontSize: '0.85rem',
+                                                                        textTransform: 'none',
+                                                                        mb: 1
+                                                                    }}
+                                                                    key={index}
+                                                                    variant='outlined'
+                                                                    onClick={() => downloadFile(fileAnnotation)}
+                                                                    endIcon={<IconDownload color={theme.palette.primary.main} />}
+                                                                >
+                                                                    {fileAnnotation.fileName}
+                                                                </Button>
+                                                            )
+                                                        })}
+                                                    </div>
+                                                )}
+                                                {message.sourceDocuments && (
+                                                    <div
+                                                        style={{
+                                                            display: 'block',
+                                                            flexDirection: 'row',
+                                                            width: '100%',
+                                                            marginBottom: '8px'
+                                                        }}
+                                                    >
+                                                        {removeDuplicateURL(message).map((source, index) => {
+                                                            const URL =
+                                                                source.metadata && source.metadata.source
+                                                                    ? isValidURL(source.metadata.source)
+                                                                    : undefined
+                                                            return (
+                                                                <Chip
+                                                                    size='small'
+                                                                    key={index}
+                                                                    label={getLabel(URL, source) || ''}
+                                                                    component='a'
+                                                                    sx={{ mr: 1, mb: 1 }}
+                                                                    variant='outlined'
+                                                                    clickable
+                                                                    onClick={() =>
+                                                                        URL
+                                                                            ? onURLClick(source.metadata.source)
+                                                                            : onSourceDialogClick(source)
                                                                     }
-                                                                    rating={message.feedback ? message.feedback.rating : ''}
-                                                                    onClick={() => onThumbsDownClick(message.id)}
                                                                 />
-                                                            ) : null}
-                                                        </>
-                                                    )}
-                                                </Box>
-                                            </>
-                                        ) : null}
-                                    </div>
-                                </Box>
-                            )
-                        })}
-                </div>
-            </div>
+                                                            )
+                                                        })}
+                                                    </div>
+                                                )}
+                                                {message.action && (
+                                                    <div
+                                                        style={{
+                                                            display: 'flex',
+                                                            flexWrap: 'wrap',
+                                                            flexDirection: 'row',
+                                                            width: '100%',
+                                                            gap: '8px',
+                                                            marginBottom: '8px'
+                                                        }}
+                                                    >
+                                                        {(message.action.elements || []).map((elem, index) => {
+                                                            return (
+                                                                <>
+                                                                    {(elem.type === 'approve-button' && elem.label === 'Yes') ||
+                                                                    elem.type === 'agentflowv2-approve-button' ? (
+                                                                        <Button
+                                                                            sx={{
+                                                                                width: 'max-content',
+                                                                                borderRadius: '20px',
+                                                                                background: customization.isDarkMode
+                                                                                    ? 'transparent'
+                                                                                    : 'white'
+                                                                            }}
+                                                                            variant='outlined'
+                                                                            color='success'
+                                                                            key={index}
+                                                                            startIcon={<IconCheck />}
+                                                                            onClick={() => handleActionClick(elem, message.action)}
+                                                                        >
+                                                                            {elem.label}
+                                                                        </Button>
+                                                                    ) : (elem.type === 'reject-button' && elem.label === 'No') ||
+                                                                      elem.type === 'agentflowv2-reject-button' ? (
+                                                                        <Button
+                                                                            sx={{
+                                                                                width: 'max-content',
+                                                                                borderRadius: '20px',
+                                                                                background: customization.isDarkMode
+                                                                                    ? 'transparent'
+                                                                                    : 'white'
+                                                                            }}
+                                                                            variant='outlined'
+                                                                            color='error'
+                                                                            key={index}
+                                                                            startIcon={<IconX />}
+                                                                            onClick={() => handleActionClick(elem, message.action)}
+                                                                        >
+                                                                            {elem.label}
+                                                                        </Button>
+                                                                    ) : (
+                                                                        <Button
+                                                                            sx={{
+                                                                                width: 'max-content',
+                                                                                borderRadius: '20px',
+                                                                                background: 'white'
+                                                                            }}
+                                                                            variant='outlined'
+                                                                            key={index}
+                                                                            onClick={() => handleActionClick(elem, message.action)}
+                                                                        >
+                                                                            {elem.label}
+                                                                        </Button>
+                                                                    )}
+                                                                </>
+                                                            )
+                                                        })}
+                                                    </div>
+                                                )}
+                                                {message.type === 'apiMessage' && message.id ? (
+                                                    <>
+                                                        <Box
+                                                            sx={{
+                                                                display: 'flex',
+                                                                alignItems: 'center',
+                                                                justifyContent: 'start',
+                                                                gap: 1
+                                                            }}
+                                                        >
+                                                            {isTTSEnabled && (
+                                                                <IconButton
+                                                                    size='small'
+                                                                    onClick={() =>
+                                                                        isTTSPlaying[message.id]
+                                                                            ? handleTTSStop(message.id)
+                                                                            : handleTTSClick(message.id, message.message)
+                                                                    }
+                                                                    disabled={isTTSLoading[message.id]}
+                                                                    sx={{
+                                                                        backgroundColor: ttsAudio[message.id]
+                                                                            ? 'primary.main'
+                                                                            : 'transparent',
+                                                                        color: ttsAudio[message.id] ? 'white' : 'inherit',
+                                                                        '&:hover': {
+                                                                            backgroundColor: ttsAudio[message.id]
+                                                                                ? 'primary.dark'
+                                                                                : 'action.hover'
+                                                                        }
+                                                                    }}
+                                                                >
+                                                                    {isTTSLoading[message.id] ? (
+                                                                        <CircularProgress size={16} />
+                                                                    ) : isTTSPlaying[message.id] ? (
+                                                                        <IconCircleDot
+                                                                            style={{ width: '20px', height: '20px' }}
+                                                                            color={'red'}
+                                                                        />
+                                                                    ) : (
+                                                                        <IconVolume
+                                                                            style={{ width: '20px', height: '20px' }}
+                                                                            color={customization.isDarkMode ? 'white' : '#1e88e5'}
+                                                                        />
+                                                                    )}
+                                                                </IconButton>
+                                                            )}
+                                                            {chatFeedbackStatus && (
+                                                                <>
+                                                                    <CopyToClipboardButton
+                                                                        onClick={() => copyMessageToClipboard(message.message)}
+                                                                    />
+                                                                    {!message.feedback ||
+                                                                    message.feedback.rating === '' ||
+                                                                    message.feedback.rating === 'THUMBS_UP' ? (
+                                                                        <ThumbsUpButton
+                                                                            isDisabled={
+                                                                                message.feedback && message.feedback.rating === 'THUMBS_UP'
+                                                                            }
+                                                                            rating={message.feedback ? message.feedback.rating : ''}
+                                                                            onClick={() => onThumbsUpClick(message.id)}
+                                                                        />
+                                                                    ) : null}
+                                                                    {!message.feedback ||
+                                                                    message.feedback.rating === '' ||
+                                                                    message.feedback.rating === 'THUMBS_DOWN' ? (
+                                                                        <ThumbsDownButton
+                                                                            isDisabled={
+                                                                                message.feedback &&
+                                                                                message.feedback.rating === 'THUMBS_DOWN'
+                                                                            }
+                                                                            rating={message.feedback ? message.feedback.rating : ''}
+                                                                            onClick={() => onThumbsDownClick(message.id)}
+                                                                        />
+                                                                    ) : null}
+                                                                </>
+                                                            )}
+                                                        </Box>
+                                                    </>
+                                                ) : null}
+                                            </div>
+                                        </Box>
+                                    )
+                                })}
+                        </div>
+                    </div>
 
-            {messages && messages.length === 1 && starterPrompts.length > 0 && (
-                <div style={{ position: 'relative' }}>
-                    <StarterPromptsCard
-                        sx={{ bottom: previews && previews.length > 0 ? 70 : 0 }}
-                        starterPrompts={starterPrompts || []}
-                        onPromptClick={handlePromptClick}
-                        isGrid={isDialog}
-                    />
-                </div>
-            )}
+                    {messages && messages.length === 1 && starterPrompts.length > 0 && (
+                        <div style={{ position: 'relative' }}>
+                            <StarterPromptsCard
+                                sx={{ bottom: previews && previews.length > 0 ? 70 : 0 }}
+                                starterPrompts={starterPrompts || []}
+                                onPromptClick={handlePromptClick}
+                                isGrid={isDialog}
+                            />
+                        </div>
+                    )}
 
-            {messages && messages.length > 2 && followUpPromptsStatus && followUpPrompts.length > 0 && (
-                <>
-                    <Divider sx={{ width: '100%' }} />
-                    <Box sx={{ display: 'flex', flexDirection: 'column', position: 'relative', pt: 1.5 }}>
-                        <Stack sx={{ flexDirection: 'row', alignItems: 'center', px: 1.5, gap: 0.5 }}>
-                            <IconSparkles size={12} />
-                            <Typography sx={{ fontSize: '0.75rem' }} variant='body2'>
-                                Try these prompts
-                            </Typography>
-                        </Stack>
-                        <FollowUpPromptsCard
-                            sx={{ bottom: previews && previews.length > 0 ? 70 : 0 }}
-                            followUpPrompts={followUpPrompts || []}
-                            onPromptClick={handleFollowUpPromptClick}
-                            isGrid={isDialog}
-                        />
-                    </Box>
-                </>
-            )}
-
-            <Divider sx={{ width: '100%' }} />
-
-            <div className='center'>
-                {previews && previews.length > 0 && (
-                    <Box sx={{ width: '100%', mb: 1.5, display: 'flex', alignItems: 'center' }}>
-                        {previews.map((item, index) => (
-                            <Fragment key={index}>{previewDisplay(item)}</Fragment>
-                        ))}
-                    </Box>
-                )}
-                {isRecording ? (
-                    <>
-                        {recordingNotSupported ? (
-                            <div className='overlay'>
-                                <div className='browser-not-supporting-audio-recording-box'>
-                                    <Typography variant='body1'>
-                                        To record audio, use modern browsers like Chrome or Firefox that support audio recording.
+                    {messages && messages.length > 2 && followUpPromptsStatus && followUpPrompts.length > 0 && (
+                        <>
+                            <Divider sx={{ width: '100%' }} />
+                            <Box sx={{ display: 'flex', flexDirection: 'column', position: 'relative', pt: 1.5 }}>
+                                <Stack sx={{ flexDirection: 'row', alignItems: 'center', px: 1.5, gap: 0.5 }}>
+                                    <IconSparkles size={12} />
+                                    <Typography sx={{ fontSize: '0.75rem' }} variant='body2'>
+                                        Try these prompts
                                     </Typography>
-                                    <Button
-                                        variant='contained'
-                                        color='error'
-                                        size='small'
-                                        type='button'
-                                        onClick={() => onRecordingCancelled()}
-                                    >
-                                        Okay
-                                    </Button>
-                                </div>
-                            </div>
-                        ) : (
-                            <Box
-                                sx={{
-                                    width: '100%',
-                                    height: '54px',
-                                    px: 2,
-                                    border: '1px solid',
-                                    borderRadius: 3,
-                                    backgroundColor: customization.isDarkMode ? '#32353b' : '#fafafa',
-                                    borderColor: 'rgba(0, 0, 0, 0.23)',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'space-between'
-                                }}
-                            >
-                                <div className='recording-elapsed-time'>
-                                    <span className='red-recording-dot'>
-                                        <IconCircleDot />
-                                    </span>
-                                    <Typography id='elapsed-time'>00:00</Typography>
-                                    {isLoadingRecording && <Typography ml={1.5}>Sending...</Typography>}
-                                </div>
-                                <div className='recording-control-buttons-container'>
-                                    <IconButton onClick={onRecordingCancelled} size='small'>
-                                        <IconX
-                                            color={loading || !chatflowid ? '#9e9e9e' : customization.isDarkMode ? 'white' : '#1e88e5'}
-                                        />
-                                    </IconButton>
-                                    <IconButton onClick={onRecordingStopped} size='small'>
-                                        <IconSend
-                                            color={loading || !chatflowid ? '#9e9e9e' : customization.isDarkMode ? 'white' : '#1e88e5'}
-                                        />
-                                    </IconButton>
-                                </div>
+                                </Stack>
+                                <FollowUpPromptsCard
+                                    sx={{ bottom: previews && previews.length > 0 ? 70 : 0 }}
+                                    followUpPrompts={followUpPrompts || []}
+                                    onPromptClick={handleFollowUpPromptClick}
+                                    isGrid={isDialog}
+                                />
+                            </Box>
+                        </>
+                    )}
+
+                    <Divider sx={{ width: '100%' }} />
+
+                    <div className='center'>
+                        {previews && previews.length > 0 && (
+                            <Box sx={{ width: '100%', mb: 1.5, display: 'flex', alignItems: 'center' }}>
+                                {previews.map((item, index) => (
+                                    <Fragment key={index}>{previewDisplay(item)}</Fragment>
+                                ))}
                             </Box>
                         )}
-                    </>
-                ) : (
-                    <form style={{ width: '100%' }} onSubmit={handleSubmit}>
-                        <OutlinedInput
-                            inputRef={inputRef}
-                            // eslint-disable-next-line
-                            autoFocus
-                            sx={{ width: '100%' }}
-                            disabled={getInputDisabled()}
-                            onKeyDown={handleEnter}
-                            id='userInput'
-                            name='userInput'
-                            placeholder={loading ? 'Waiting for response...' : 'Type your question...'}
-                            value={userInput}
-                            onChange={onChange}
-                            multiline={true}
-                            maxRows={isDialog ? 7 : 2}
-                            startAdornment={
-                                <>
-                                    {isChatFlowAvailableForImageUploads && !isChatFlowAvailableForFileUploads && (
-                                        <InputAdornment position='start' sx={{ ml: 2 }}>
-                                            <IconButton
-                                                onClick={handleImageUploadClick}
+                        {isRecording ? (
+                            <>
+                                {recordingNotSupported ? (
+                                    <div className='overlay'>
+                                        <div className='browser-not-supporting-audio-recording-box'>
+                                            <Typography variant='body1'>
+                                                To record audio, use modern browsers like Chrome or Firefox that support audio recording.
+                                            </Typography>
+                                            <Button
+                                                variant='contained'
+                                                color='error'
+                                                size='small'
                                                 type='button'
-                                                disabled={getInputDisabled()}
-                                                edge='start'
+                                                onClick={() => onRecordingCancelled()}
                                             >
-                                                <IconPhotoPlus
-                                                    color={getInputDisabled() ? '#9e9e9e' : customization.isDarkMode ? 'white' : '#1e88e5'}
+                                                Okay
+                                            </Button>
+                                        </div>
+                                    </div>
+                                ) : (
+                                    <Box
+                                        sx={{
+                                            width: '100%',
+                                            height: '54px',
+                                            px: 2,
+                                            border: '1px solid',
+                                            borderRadius: 3,
+                                            backgroundColor: customization.isDarkMode ? '#32353b' : '#fafafa',
+                                            borderColor: 'rgba(0, 0, 0, 0.23)',
+                                            display: 'flex',
+                                            alignItems: 'center',
+                                            justifyContent: 'space-between'
+                                        }}
+                                    >
+                                        <div className='recording-elapsed-time'>
+                                            <span className='red-recording-dot'>
+                                                <IconCircleDot />
+                                            </span>
+                                            <Typography id='elapsed-time'>00:00</Typography>
+                                            {isLoadingRecording && <Typography ml={1.5}>Sending...</Typography>}
+                                        </div>
+                                        <div className='recording-control-buttons-container'>
+                                            <IconButton onClick={onRecordingCancelled} size='small'>
+                                                <IconX
+                                                    color={
+                                                        loading || !chatflowid ? '#9e9e9e' : customization.isDarkMode ? 'white' : '#1e88e5'
+                                                    }
                                                 />
                                             </IconButton>
-                                        </InputAdornment>
-                                    )}
-                                    {!isChatFlowAvailableForImageUploads && isChatFlowAvailableForFileUploads && (
-                                        <InputAdornment position='start' sx={{ ml: 2 }}>
-                                            <IconButton
-                                                onClick={handleFileUploadClick}
-                                                type='button'
-                                                disabled={getInputDisabled()}
-                                                edge='start'
-                                            >
-                                                <IconPaperclip
-                                                    color={getInputDisabled() ? '#9e9e9e' : customization.isDarkMode ? 'white' : '#1e88e5'}
+                                            <IconButton onClick={onRecordingStopped} size='small'>
+                                                <IconSend
+                                                    color={
+                                                        loading || !chatflowid ? '#9e9e9e' : customization.isDarkMode ? 'white' : '#1e88e5'
+                                                    }
                                                 />
                                             </IconButton>
-                                        </InputAdornment>
-                                    )}
-                                    {isChatFlowAvailableForImageUploads && isChatFlowAvailableForFileUploads && (
-                                        <InputAdornment position='start' sx={{ ml: 2 }}>
-                                            <IconButton
-                                                onClick={handleImageUploadClick}
-                                                type='button'
-                                                disabled={getInputDisabled()}
-                                                edge='start'
-                                            >
-                                                <IconPhotoPlus
-                                                    color={getInputDisabled() ? '#9e9e9e' : customization.isDarkMode ? 'white' : '#1e88e5'}
-                                                />
-                                            </IconButton>
-                                            <IconButton
-                                                sx={{ ml: 0 }}
-                                                onClick={handleFileUploadClick}
-                                                type='button'
-                                                disabled={getInputDisabled()}
-                                                edge='start'
-                                            >
-                                                <IconPaperclip
-                                                    color={getInputDisabled() ? '#9e9e9e' : customization.isDarkMode ? 'white' : '#1e88e5'}
-                                                />
-                                            </IconButton>
-                                        </InputAdornment>
-                                    )}
-                                    {!isChatFlowAvailableForImageUploads && !isChatFlowAvailableForFileUploads && <Box sx={{ pl: 1 }} />}
-                                </>
-                            }
-                            endAdornment={
-                                <>
-                                    {isChatFlowAvailableForSpeech && (
-                                        <InputAdornment position='end'>
-                                            <IconButton
-                                                onClick={() => onMicrophonePressed()}
-                                                type='button'
-                                                disabled={getInputDisabled()}
-                                                edge='end'
-                                            >
-                                                <IconMicrophone
-                                                    className={'start-recording-button'}
-                                                    color={getInputDisabled() ? '#9e9e9e' : customization.isDarkMode ? 'white' : '#1e88e5'}
-                                                />
-                                            </IconButton>
-                                        </InputAdornment>
-                                    )}
-                                    {!isAgentCanvas && (
-                                        <InputAdornment position='end' sx={{ paddingRight: '15px' }}>
-                                            <IconButton type='submit' disabled={getInputDisabled()} edge='end'>
-                                                {loading ? (
-                                                    <div>
-                                                        <CircularProgress color='inherit' size={20} />
-                                                    </div>
-                                                ) : (
-                                                    // Send icon SVG in input field
-                                                    <IconSend
-                                                        color={
-                                                            getInputDisabled() ? '#9e9e9e' : customization.isDarkMode ? 'white' : '#1e88e5'
-                                                        }
-                                                    />
-                                                )}
-                                            </IconButton>
-                                        </InputAdornment>
-                                    )}
-                                    {isAgentCanvas && (
+                                        </div>
+                                    </Box>
+                                )}
+                            </>
+                        ) : (
+                            <form style={{ width: '100%' }} onSubmit={handleSubmit}>
+                                <OutlinedInput
+                                    inputRef={inputRef}
+                                    // eslint-disable-next-line
+                                    autoFocus
+                                    sx={{ width: '100%' }}
+                                    disabled={getInputDisabled()}
+                                    onKeyDown={handleEnter}
+                                    id='userInput'
+                                    name='userInput'
+                                    placeholder={loading ? 'Waiting for response...' : 'Type your question...'}
+                                    value={userInput}
+                                    onChange={onChange}
+                                    multiline={true}
+                                    maxRows={isDialog ? 7 : 2}
+                                    startAdornment={
                                         <>
-                                            {!loading && (
-                                                <InputAdornment position='end' sx={{ paddingRight: '15px' }}>
-                                                    <IconButton type='submit' disabled={getInputDisabled()} edge='end'>
-                                                        <IconSend
+                                            {isChatFlowAvailableForImageUploads && !isChatFlowAvailableForFileUploads && (
+                                                <InputAdornment position='start' sx={{ ml: 2 }}>
+                                                    <IconButton
+                                                        onClick={handleImageUploadClick}
+                                                        type='button'
+                                                        disabled={getInputDisabled()}
+                                                        edge='start'
+                                                    >
+                                                        <IconPhotoPlus
                                                             color={
                                                                 getInputDisabled()
                                                                     ? '#9e9e9e'
@@ -3145,96 +3392,223 @@ const ChatMessage = ({ open, chatflowid, isAgentCanvas, isDialog, previews, setP
                                                     </IconButton>
                                                 </InputAdornment>
                                             )}
-                                            {loading && (
-                                                <InputAdornment position='end' sx={{ padding: '15px', mr: 1 }}>
+                                            {!isChatFlowAvailableForImageUploads && isChatFlowAvailableForFileUploads && (
+                                                <InputAdornment position='start' sx={{ ml: 2 }}>
                                                     <IconButton
-                                                        edge='end'
-                                                        title={isMessageStopping ? 'Stopping...' : 'Stop'}
-                                                        style={{ border: !isMessageStopping ? '2px solid red' : 'none' }}
-                                                        onClick={() => handleAbort()}
-                                                        disabled={isMessageStopping}
+                                                        onClick={handleFileUploadClick}
+                                                        type='button'
+                                                        disabled={getInputDisabled()}
+                                                        edge='start'
                                                     >
-                                                        {isMessageStopping ? (
+                                                        <IconPaperclip
+                                                            color={
+                                                                getInputDisabled()
+                                                                    ? '#9e9e9e'
+                                                                    : customization.isDarkMode
+                                                                    ? 'white'
+                                                                    : '#1e88e5'
+                                                            }
+                                                        />
+                                                    </IconButton>
+                                                </InputAdornment>
+                                            )}
+                                            {isChatFlowAvailableForImageUploads && isChatFlowAvailableForFileUploads && (
+                                                <InputAdornment position='start' sx={{ ml: 2 }}>
+                                                    <IconButton
+                                                        onClick={handleImageUploadClick}
+                                                        type='button'
+                                                        disabled={getInputDisabled()}
+                                                        edge='start'
+                                                    >
+                                                        <IconPhotoPlus
+                                                            color={
+                                                                getInputDisabled()
+                                                                    ? '#9e9e9e'
+                                                                    : customization.isDarkMode
+                                                                    ? 'white'
+                                                                    : '#1e88e5'
+                                                            }
+                                                        />
+                                                    </IconButton>
+                                                    <IconButton
+                                                        sx={{ ml: 0 }}
+                                                        onClick={handleFileUploadClick}
+                                                        type='button'
+                                                        disabled={getInputDisabled()}
+                                                        edge='start'
+                                                    >
+                                                        <IconPaperclip
+                                                            color={
+                                                                getInputDisabled()
+                                                                    ? '#9e9e9e'
+                                                                    : customization.isDarkMode
+                                                                    ? 'white'
+                                                                    : '#1e88e5'
+                                                            }
+                                                        />
+                                                    </IconButton>
+                                                </InputAdornment>
+                                            )}
+                                            {!isChatFlowAvailableForImageUploads && !isChatFlowAvailableForFileUploads && (
+                                                <Box sx={{ pl: 1 }} />
+                                            )}
+                                        </>
+                                    }
+                                    endAdornment={
+                                        <>
+                                            {isChatFlowAvailableForSpeech && (
+                                                <InputAdornment position='end'>
+                                                    <IconButton
+                                                        onClick={() => onMicrophonePressed()}
+                                                        type='button'
+                                                        disabled={getInputDisabled()}
+                                                        edge='end'
+                                                    >
+                                                        <IconMicrophone
+                                                            className={'start-recording-button'}
+                                                            color={
+                                                                getInputDisabled()
+                                                                    ? '#9e9e9e'
+                                                                    : customization.isDarkMode
+                                                                    ? 'white'
+                                                                    : '#1e88e5'
+                                                            }
+                                                        />
+                                                    </IconButton>
+                                                </InputAdornment>
+                                            )}
+                                            {!isAgentCanvas && (
+                                                <InputAdornment position='end' sx={{ paddingRight: '15px' }}>
+                                                    <IconButton type='submit' disabled={getInputDisabled()} edge='end'>
+                                                        {loading ? (
                                                             <div>
-                                                                <CircularProgress color='error' size={20} />
+                                                                <CircularProgress color='inherit' size={20} />
                                                             </div>
                                                         ) : (
-                                                            <IconSquareFilled size={15} color='red' />
+                                                            // Send icon SVG in input field
+                                                            <IconSend
+                                                                color={
+                                                                    getInputDisabled()
+                                                                        ? '#9e9e9e'
+                                                                        : customization.isDarkMode
+                                                                        ? 'white'
+                                                                        : '#1e88e5'
+                                                                }
+                                                            />
                                                         )}
                                                     </IconButton>
                                                 </InputAdornment>
                                             )}
+                                            {isAgentCanvas && (
+                                                <>
+                                                    {!loading && (
+                                                        <InputAdornment position='end' sx={{ paddingRight: '15px' }}>
+                                                            <IconButton type='submit' disabled={getInputDisabled()} edge='end'>
+                                                                <IconSend
+                                                                    color={
+                                                                        getInputDisabled()
+                                                                            ? '#9e9e9e'
+                                                                            : customization.isDarkMode
+                                                                            ? 'white'
+                                                                            : '#1e88e5'
+                                                                    }
+                                                                />
+                                                            </IconButton>
+                                                        </InputAdornment>
+                                                    )}
+                                                    {loading && (
+                                                        <InputAdornment position='end' sx={{ padding: '15px', mr: 1 }}>
+                                                            <IconButton
+                                                                edge='end'
+                                                                title={isMessageStopping ? 'Stopping...' : 'Stop'}
+                                                                style={{ border: !isMessageStopping ? '2px solid red' : 'none' }}
+                                                                onClick={() => handleAbort()}
+                                                                disabled={isMessageStopping}
+                                                            >
+                                                                {isMessageStopping ? (
+                                                                    <div>
+                                                                        <CircularProgress color='error' size={20} />
+                                                                    </div>
+                                                                ) : (
+                                                                    <IconSquareFilled size={15} color='red' />
+                                                                )}
+                                                            </IconButton>
+                                                        </InputAdornment>
+                                                    )}
+                                                </>
+                                            )}
                                         </>
-                                    )}
-                                </>
-                            }
-                        />
-                        {isChatFlowAvailableForImageUploads && (
-                            <input
-                                style={{ display: 'none' }}
-                                multiple
-                                ref={imgUploadRef}
-                                type='file'
-                                onChange={handleFileChange}
-                                accept={imageUploadAllowedTypes || '*'}
-                            />
+                                    }
+                                />
+                                {isChatFlowAvailableForImageUploads && (
+                                    <input
+                                        style={{ display: 'none' }}
+                                        multiple
+                                        ref={imgUploadRef}
+                                        type='file'
+                                        onChange={handleFileChange}
+                                        accept={imageUploadAllowedTypes || '*'}
+                                    />
+                                )}
+                                {isChatFlowAvailableForFileUploads && (
+                                    <input
+                                        style={{ display: 'none' }}
+                                        multiple
+                                        ref={fileUploadRef}
+                                        type='file'
+                                        onChange={handleFileChange}
+                                        accept={getFileUploadAllowedTypes()}
+                                    />
+                                )}
+                            </form>
                         )}
-                        {isChatFlowAvailableForFileUploads && (
-                            <input
-                                style={{ display: 'none' }}
-                                multiple
-                                ref={fileUploadRef}
-                                type='file'
-                                onChange={handleFileChange}
-                                accept={getFileUploadAllowedTypes()}
-                            />
-                        )}
-                    </form>
-                )}
-            </div>
-            <SourceDocDialog show={sourceDialogOpen} dialogProps={sourceDialogProps} onCancel={() => setSourceDialogOpen(false)} />
-            <ChatFeedbackContentDialog
-                show={showFeedbackContentDialog}
-                onCancel={() => setShowFeedbackContentDialog(false)}
-                onConfirm={submitFeedbackContent}
-            />
-            <Dialog
-                maxWidth='md'
-                fullWidth
-                open={openFeedbackDialog}
-                onClose={() => {
-                    setOpenFeedbackDialog(false)
-                    setPendingActionData(null)
-                    setFeedback('')
-                }}
-            >
-                <DialogTitle variant='h5'>Provide Feedback</DialogTitle>
-                <DialogContent>
-                    <TextField
-                        // eslint-disable-next-line
-                        autoFocus
-                        margin='dense'
-                        label='Feedback'
-                        fullWidth
-                        multiline
-                        rows={4}
-                        value={feedback}
-                        onChange={(e) => setFeedback(e.target.value)}
+                    </div>
+                    <SourceDocDialog show={sourceDialogOpen} dialogProps={sourceDialogProps} onCancel={() => setSourceDialogOpen(false)} />
+                    <ChatFeedbackContentDialog
+                        show={showFeedbackContentDialog}
+                        onCancel={() => setShowFeedbackContentDialog(false)}
+                        onConfirm={submitFeedbackContent}
                     />
-                </DialogContent>
-                <DialogActions>
-                    <Button onClick={handleSubmitFeedback}>Cancel</Button>
-                    <Button onClick={handleSubmitFeedback} variant='contained'>
-                        Submit
-                    </Button>
-                </DialogActions>
-            </Dialog>
+                    <Dialog
+                        maxWidth='md'
+                        fullWidth
+                        open={openFeedbackDialog}
+                        onClose={() => {
+                            setOpenFeedbackDialog(false)
+                            setPendingActionData(null)
+                            setFeedback('')
+                        }}
+                    >
+                        <DialogTitle variant='h5'>Provide Feedback</DialogTitle>
+                        <DialogContent>
+                            <TextField
+                                // eslint-disable-next-line
+                                autoFocus
+                                margin='dense'
+                                label='Feedback'
+                                fullWidth
+                                multiline
+                                rows={4}
+                                value={feedback}
+                                onChange={(e) => setFeedback(e.target.value)}
+                            />
+                        </DialogContent>
+                        <DialogActions>
+                            <Button onClick={handleSubmitFeedback}>Cancel</Button>
+                            <Button onClick={handleSubmitFeedback} variant='contained'>
+                                Submit
+                            </Button>
+                        </DialogActions>
+                    </Dialog>
+                </div>
+            </div>
         </div>
     )
 }
 
 ChatMessage.propTypes = {
     open: PropTypes.bool,
+    onHistoryToggle: PropTypes.func,
     chatflowid: PropTypes.string,
     isAgentCanvas: PropTypes.bool,
     isDialog: PropTypes.bool,

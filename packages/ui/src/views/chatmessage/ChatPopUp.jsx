@@ -38,6 +38,7 @@ const ChatPopUp = ({ chatflowid, isAgentCanvas, onOpenChange }) => {
     const closeSnackbar = (...args) => dispatch(closeSnackbarAction(...args))
 
     const [open, setOpen] = useState(false)
+    const [isHistoryOpen, setIsHistoryOpen] = useState(true)
     const [showExpandDialog, setShowExpandDialog] = useState(false)
     const [expandDialogProps, setExpandDialogProps] = useState({})
     const [previews, setPreviews] = useState([])
@@ -143,7 +144,7 @@ const ChatPopUp = ({ chatflowid, isAgentCanvas, onOpenChange }) => {
     return (
         <>
             <StyledFab
-                sx={{ position: 'absolute', right: 20, top: 20 }}
+                sx={{ position: 'absolute', right: 20, bottom: 20 }}
                 ref={anchorRef}
                 size='small'
                 color='secondary'
@@ -156,7 +157,7 @@ const ChatPopUp = ({ chatflowid, isAgentCanvas, onOpenChange }) => {
 
             {open && (
                 <StyledFab
-                    sx={{ position: 'absolute', right: 80, top: 20 }}
+                    sx={{ position: 'absolute', right: 80, bottom: 20 }}
                     onClick={clearChat}
                     size='small'
                     color='error'
@@ -168,7 +169,7 @@ const ChatPopUp = ({ chatflowid, isAgentCanvas, onOpenChange }) => {
             )}
             {open && (
                 <StyledFab
-                    sx={{ position: 'absolute', right: 140, top: 20 }}
+                    sx={{ position: 'absolute', right: 140, bottom: 20 }}
                     onClick={expandChat}
                     size='small'
                     color='primary'
@@ -179,7 +180,7 @@ const ChatPopUp = ({ chatflowid, isAgentCanvas, onOpenChange }) => {
                 </StyledFab>
             )}
             <Popper
-                placement='bottom-end'
+                placement='top-end'
                 open={open}
                 anchorEl={anchorRef.current}
                 role={undefined}
@@ -203,7 +204,7 @@ const ChatPopUp = ({ chatflowid, isAgentCanvas, onOpenChange }) => {
                             <ClickAwayListener onClickAway={handleClose}>
                                 <MainCard
                                     border={false}
-                                    className='cloud-wrapper'
+                                    className={isHistoryOpen ? 'cloud-wrapper-wide' : 'cloud-wrapper'}
                                     elevation={16}
                                     content={false}
                                     boxShadow
@@ -215,6 +216,7 @@ const ChatPopUp = ({ chatflowid, isAgentCanvas, onOpenChange }) => {
                                         open={open}
                                         previews={previews}
                                         setPreviews={setPreviews}
+                                        onHistoryToggle={(isOpen) => setIsHistoryOpen(isOpen)}
                                     />
                                 </MainCard>
                             </ClickAwayListener>
